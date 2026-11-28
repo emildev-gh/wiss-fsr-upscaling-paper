@@ -1,0 +1,15 @@
+# LaTeX and BibTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.log
+*.out
+*.synctex.gz
+
+# Compiled paper
+/main.pdf
+
+# Local notes etc
+.temp/
