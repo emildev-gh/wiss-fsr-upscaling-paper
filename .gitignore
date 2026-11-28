@@ -8,8 +8,5 @@
 *.out
 *.synctex.gz
 
-# Compiled paper
-/main.pdf
-
 # Local notes etc
 .temp/
