@@ -1,96 +1,92 @@
 # Grundlagen der Echtzeit-3D-Rendering-Pipeline
 
-Eine einführende Referenz darüber, wie eine GPU 3D-Geometrie in 2D-Bildpunkte umwandelt, welche Aufgaben die einzelnen Pipeline-Stufen übernehmen und warum die Anzahl der Bildpunkte die Rechenlast in den hinteren Pipeline-Stufen bestimmt – gestützt auf die Architekturbeschreibung der Echtzeit-Grafikpipeline von **Owens et al.** \[1\].
+Eine einführende Referenz darüber, wie eine GPU 3D-Geometrie in 2D-Bildpunkte umwandelt, welche Aufgaben die einzelnen Pipeline-Stufen übernehmen und warum die Anzahl der Bildpunkte die Rechenlast in den hinteren Pipeline-Stufen bestimmt – gestützt auf die Architekturbeschreibung der Echtzeit-Grafikpipeline von **Owens et al.** \[1\] sowie die Einordnung zur Bildauflösung aus **Yang et al.** \[2\].
+
+---
 
 ## 1. Überblick über die 3D-Rendering-Pipeline
 
-Die **Echtzeit-3D-Rendering-Pipeline** beschreibt die feste Abfolge von Verarbeitungsschritten, mit der eine GPU eine 3D-Szenenbeschreibung (geometrische Primitive wie Dreiecke, definiert durch ihre Eckpunkte) in ein 2D-Rasterbild im Framebuffer überführt \[1\]. Sie kombiniert programmierbare Shader-Stufen mit fest verdrahteten (*Fixed-Function*) Hardware-Einheiten, um sowohl hohe Flexibilität als auch maximalen Datendurchsatz zu erreichen \[1\].
+Die **Echtzeit-3D-Rendering-Pipeline** beschreibt die mehrstufige, vorwärtsgerichtete (*feed-forward*) Verarbeitungskette, mit der eine GPU eine 3D-Szenenbeschreibung (geometrische Primitive wie Dreiecke in einem 3D-Weltkoordinatensystem) in ein finales 2D-Rasterbild überführt \[1\]. Moderne GPUs kombinieren dabei **programmierbare Shader-Einheiten** mit unterstützenden, spezialisierten **Fixed-Function-Hardware-Einheiten**, um sowohl hohe Flexibilität als auch maximalen Datendurchsatz (Task- und Datenparallelität) zu erreichen \[1\].
 
-Die Pipeline gliedert sich in ein **Geometrie-Front-End** (pro Vertex bzw. pro Primitiv), eine **fest verdrahtete Rasterisierungseinheit** (*Fixed-Function*) und ein **Pixel-Back-End** (pro Fragment bzw. pro Pixel) \[1\]:
+Gemäß der kanonischen Pipeline-Darstellung von Owens et al. durchlaufen die Daten fünf aufeinanderfolgende Stufen – von den Vertex- und Primitiven-Operationen über die fest verdrahtete Rasterisierung bis hin zu den Fragment-Operationen und der abschließenden Bildzusammenführung (*Composition*) \[1\]:
 
 ```mermaid
 flowchart TD
-    A[Vertex- & Index-Buffer] --> B["1. Vertex-Verarbeitung<br/>(Vertex Shader)"]
-    B --> C[Primitiven-Assemblierung,<br/>Clipping & Culling]
-    C --> D[2. Rasterisierung]
-    D -->|Erzeugt Fragmente| E["3. Fragment-Verarbeitung<br/>(Fragment Shader)"]
-    E --> F[4. Output Merger]
-    F --> G[Framebuffer]
+    A["Eingabedaten<br/>(Geometrische Primitive / Dreiecke im 3D-Raum)"] --> B["1. Vertex-Operationen<br/>(Programmierbarer Vertex-Shader)"]
+    B --> C["2. Primitiven-Assemblierung<br/>(Dreiecke als Hardware-Grundprimitiv)"]
+    C --> D["3. Rasterisierung<br/>(Fixed-Function-Hardware)"]
+    D -->|Erzeugt Fragmente| E["4. Fragment-Operationen<br/>(Programmierbarer Fragment-Shader)"]
+    E --> F["5. Composition / Render-Backend<br/>(Tiefentest & Bildzusammenführung)"]
+    F --> G["Ausgabepuffer / Framebuffer<br/>(Finales Bild oder Textur für weitere Passes)"]
 ```
 
-## 2. Geometrie-Front-End (Pro Vertex & Pro Primitiv)
+---
 
-### A. Eingabedaten (Vertex- & Index-Buffer)
+## 2. Geometrie-Verarbeitung (Pro Vertex & Pro Primitiv)
 
-Am Anfang der Pipeline stehen geometrische Grundformen (*Primitives*, in der Regel Dreiecke), die durch ihre Eckpunkte (**Vertices**) im Grafikspeicher (VRAM) beschrieben werden \[1\]:
+### A. Eingabedaten (Geometrische Primitive)
 
-* **Vertex-Buffer:** Speichert die Attribute jedes Vertex – typischerweise 3D-Positionskoordinaten $(x, y, z)$, Oberflächennormalen $(n_x, n_y, n_z)$, 2D-Texturkoordinaten $(u, v)$ sowie optionale Farb- oder Materialwerte \[1\].
+Am Anfang der Pipeline steht eine Liste geometrischer Grundformen (*Primitives*), typischerweise **Dreiecke**, die durch ihre Eckpunkte (**Vertices**) in einem 3D-Weltkoordinatensystem definiert sind \[1\]. Für den Zugriff auf Vertex- und Indexdaten nutzt die GPU spezielle Eingabeeinheiten (*Input Assembler* / *Vertex Index Fetch*) \[1\].
 
-* **Index-Buffer:** Verweist über Ganzzahl-Indizes auf bereits definierte Vertices, sodass benachbarte Dreiecke gemeinsame Eckpunkte teilen können, ohne deren Daten im Speicher zu duplizieren \[1\].
+### B. Vertex-Operationen (Programmierbarer Vertex-Shader)
 
-### B. Programmierbare Geometrie-Verarbeitung (Vertex- & Geometry-Shader)
+Die eingelesenen Vertices durchlaufen zunächst die **Vertex-Stufe** \[1\]:
 
-Die eingelesenen Vertices durchlaufen anschließend programmierbare Shader-Einheiten \[1\]:
+- **Transformation & Pro-Vertex-Berechnungen:** Der **Vertex-Shader** wird für jeden eingehenden Vertex unabhängig und parallel ausgeführt \[1\]. Er transformiert die 3D-Koordinaten des Vertex in den **Bildschirmraum (*Screen Space*)** und kann zusätzliche Pro-Vertex-Attribute (wie Beleuchtungs- und Farbwerte anhand der Lichtquellen in der Szene) berechnen \[1\].
+- **Hohe Datenparallelität:** Da typische 3D-Szenen Zehntausende bis Hunderttausende Vertices umfassen und jeder Vertex unabhängig von den anderen berechnet werden kann, eignet sich diese Stufe ideal für die massiv parallele Verarbeitung auf der GPU \[1\].
 
-1. **Vertex-Shader (Pflichtstufe):** Wird für jeden eingehenden Vertex unabhängig ausgeführt und transformiert dessen 3D-Koordinaten aus dem lokalen Objektkoordinatensystem über Welt- und Kamerakoordinaten (Model-View-Projektion) in den **Clip-Space** \[1\]. Darüber hinaus kann der Vertex-Shader Pro-Vertex-Attribute wie Beleuchtungswerte oder Texturkoordinaten berechnen \[1\]. Da jeder Eingangs-Vertex unabhängig $1:1$ auf einen Ausgangs-Vertex abgebildet wird, kann die GPU bereits transformierte Vertices in einem **Post-Transform-Vertex-Cache** zwischenspeichern und bei erneuter Verwendung wiederverwenden \[1\].
+### C. Primitiven-Assemblierung & optionale Geometry-Shader
 
-2. **Geometry-Shader (Optional):** Arbeitet auf ganzen Primitiven (etwa einzelnen Dreiecken einschließlich Nachbarschaftsinformationen) und kann bestehende Primitive verwerfen oder neue Primitive dynamisch erzeugen, bevor diese an die Rasterisierung weitergegeben werden \[1\].
+- **Primitiven-Assemblierung (*Primitive Assembly*):** Nach den Vertex-Operationen werden die einzelnen Vertices zu **Dreiecken** zusammengesetzt, dem grundlegenden hardwareunterstützten Primitiv moderner GPUs \[1\].
+- **Geometry-Shader (DirectX-10-Generation):** Auf modernen Unified-Shader-Architekturen teilen sich die programmierbaren Recheneinheiten ihre Rechenzeit neben Vertex- und Fragment-Aufgaben auch mit Geometry-Shadern, die auf ganzen Primitiven arbeiten \[1\].
 
-### C. Geometrie-Nachbearbeitung (Fixed-Function)
-
-Nach den programmierbaren Geometrie-Stufen bereiten fest verdrahtete Einheiten die Primitive für die 2D-Bildfläche auf \[1\]:
-
-1. **Primitiven-Assemblierung (*Primitive Assembly*):** Fasst den Strom transformierter Vertices zu zusammenhängenden Dreiecken zusammen \[1\].
-
-2. **Clipping & Perspektivische Transformation:** Dreiecke, die teilweise außerhalb des Sichtvolumens (*View Frustum*) liegen, werden an dessen Grenzen beschnitten; vollständig außerhalb liegende Primitive werden verworfen \[1\]. Anschließend überführen die **perspektivische Division** ($\div w$) und die **Viewport-Transformation** die Koordinaten in den 2D-Bildschirmraum (*Screen Space*) \[1\]:
-   
-
-   $$
-   \text{Clip-Space} \xrightarrow{\text{Perspektivische Division } (\div w)} \text{Normalisierte Gerätekoordinaten} \xrightarrow{\text{Viewport-Transformation}} \text{Screen Space}
-   $$
-
-3. **Back-Face-Culling:** Dreiecke, deren Umlaufrichtung (*Winding Order*) im Bildschirmraum zeigt, dass sie von der Kamera abgewandt sind, werden verworfen \[1\]. Bei geschlossenen 3D-Objekten wären diese Rückseiten ohnehin durch Vorderseiten verdeckt, sodass ihre weitere Verarbeitung eingespart wird \[1\].
+---
 
 ## 3. Die Brücke: Rasterisierung (Fixed-Function-Hardware)
 
-Die fest verdrahtete **Rasterisierungseinheit** schlägt die Brücke von der kontinuierlichen 3D-Geometrie zum diskreten 2D-Pixelraster, indem sie jedes sichtbare Dreieck in eine Menge von **Fragmenten** zerlegt \[1\]:
+Die **Rasterisierungsstufe** bildet das Bindeglied zwischen den geometrischen Primitiven und dem 2D-Pixelraster \[1\]:
 
-* **Abdeckungsprüfung & Fragment-Erzeugung:** Die Rasterisierung bestimmt, welche diskreten Pixelzentren (bzw. Sub-Pixel-Abtastpunkte beim Multisampling) innerhalb der Kanten eines Dreiecks liegen, und erzeugt für jede abgedeckte Position ein **Fragment** \[1\]. Ein Fragment ist ein Pixel-Kandidat mit Bildschirmkoordinaten $(x, y)$, Tiefenwert ($z$) und interpolierten Vertex-Attributen – noch kein fertiges Bildpixel, da überlappende Dreiecke an derselben Bildschirmposition konkurrierende Fragmente (**Overdraw**) erzeugen können \[1\].
+- **Abdeckungsprüfung & Fragment-Erzeugung:** Die Rasterisierung bestimmt für jedes Dreieck, welche Bildschirm-Pixelpositionen (*Screen-Space Pixel Locations*) von ihm abgedeckt werden, und erzeugt an jeder abgedeckten Position ein **Fragment** \[1\].
+- **Spezialhardware für hohe Effizienz:** Da die Berechnung der Pixelabdeckung pro Dreieck auf fest verdrahteter Spezialhardware (*Special-Purpose Hardware*) deutlich flächen- und rechenzeiteffizienter abläuft als auf allgemeinen Rechenkernen, bleibt die Rasterisierung auch in modernen programmierbaren GPUs eine feste Hardwareeinheit \[1\].
+- **Mehrfachabdeckung pro Pixel:** Weil sich viele Dreiecke an derselben Bildschirmposition überlappen können, erzeugt die Rasterisierung unter Umständen mehrere konkurrierende Fragmente für ein und dasselbe Pixel \[1\]. Zusammen mit den Fragmenten werden die zugehörigen Vertex-Attribute (wie Farbdaten) für die nächste Stufe interpoliert \[1\].
 
-* **Attribut-Interpolation:** Die in den Eckpunkten berechneten Werte (wie Texturkoordinaten, Normalen und Farben) werden perspektivkorrekt über die Fläche des Dreiecks hinweg für jedes Fragment interpoliert \[1\].
+---
 
-## 4. Pixel-Back-End (Pro Fragment & Pro Pixel)
+## 4. Pixel-Verarbeitung & Bildzusammenführung (Pro Fragment & Pro Pixel)
 
-### A. Fragment-Verarbeitung (Fragment-Shader)
+### A. Fragment-Operationen (Fragment-Shader)
 
 Jedes erzeugte Fragment wird vom programmierbaren **Fragment-Shader** (auch *Pixel-Shader*) massiv parallel verarbeitet \[1\]:
 
-* **Textur-Sampling & Beleuchtung:** Der Fragment-Shader liest Texturen aus dem Grafikspeicher (z. B. Farb-, Normal- oder Materialkarten), wertet Beleuchtungs- und Schattierungsgleichungen aus und berechnet die resultierende Fragmentfarbe (sowie optional einen modifizierten Tiefenwert) \[1\].
+- **Textur-Sampling & Schattierung:** Mithilfe der interpolierten Vertex-Informationen und durch Lesezugriffe (*Gather*) auf den globalen Grafikspeicher in Form von **Texturen** (Bildern, die auf Oberflächen abgebildet werden) berechnet der Fragment-Shader die endgültige Farbe jedes Fragments \[1\].
+- **Rechenintensivste Stufe:** Da Echtzeit-Anwendungen Milliarden von Pixeln pro Sekunde erfordern und jedes Pixel hunderte oder mehr Operationen ausführen kann, stellen die Fragment-Operationen typischerweise die **rechenintensivste Stufe** der gesamten Grafikpipeline dar \[1\].
 
-### B. Raster-Operationen (ROPs / Output Merger)
+### B. Composition & Render-Backend
 
-Fest verdrahtete **Raster-Operationen (*Raster Operations*, ROPs)** am Ende der Pipeline entscheiden über die endgültige Sichtbarkeit und schreiben die Pixel in den Ziel-Framebuffer \[1\]:
+In der letzten Stufe der Pipeline (**Composition**, in Hardware-Diagrammen auch als *Render Backend* dargestellt) werden die schattierten Fragmente zum fertigen 2D-Bild zusammengesetzt \[1\]:
 
-1. **Sichtbarkeits- und Tiefentests:** Der **Tiefentest (Z-Buffer)** vergleicht den Tiefenwert ($z$) des Fragments mit dem bereits an dieser Position gespeicherten Wert im Depth-Buffer und verwirft verdeckte Fragmente \[1\]. Ergänzend können **Stencil-** und **Alpha-Tests** durchgeführt werden \[1\].
+- **Sichtbarkeitsentscheidung (Tiefentest):** Da an einer Pixelposition mehrere Fragmente verschiedener Dreiecke vorliegen können, werden diese zu einem einzigen Farbwert pro Pixel zusammengeführt – üblicherweise, indem das der Kamera am nächsten liegende Fragment beibehalten wird (gestützt durch Tiefen- und Stencil-Puffer wie *ZCull* bzw. *Hierarchical Z and Stencil*) \[1\].
+- **Blending & Multi-Pass-Ausgabe:** Über Blending-Einheiten und Caches (Color- und Z-Caches) werden die finalen Pixelwerte in den Ausgabepuffer geschrieben \[1\]. Bei mehrstufigen Rendering-Verfahren kann das erzeugte Bild im globalen Speicher abgelegt und in nachfolgenden Passes der Grafikpipeline wieder als Textur eingelesen werden \[1\].
 
-2. **Early-Z-Optimierung:** Sofern der Fragment-Shader den Tiefenwert nicht selbst verändert, ziehen moderne GPUs den Tiefentest vor den Fragment-Shader (**Early-Z**), um verdeckte Fragmente noch vor aufwendigen Textur- und Beleuchtungsberechnungen auszusortieren \[1\].
-
-3. **Farb-Blending & Framebuffer-Ausgabe:** Überlebende Fragmente werden über konfigurierbare Blending-Funktionen (etwa für halbtransparente Oberflächen) mit den bestehenden Farbwerten verrechnet und in den sichtbaren Framebuffer oder in Off-Screen-Render-Targets geschrieben \[1\].
+---
 
 ## 5. Architektonische Konsequenzen für Auflösung & Rechenlast
 
-Durch die Trennung der Pipeline in ein geometriegebundenes Front-End und ein pixelgebundenes Back-End verschiebt sich der Leistungsengpass bei steigender Zielauflösung deutlich \[1\]:
+Durch die Aufgabenteilung zwischen Geometrie-Stufen (pro Vertex / pro Primitiv) und Pixel-Stufen (pro Fragment / pro Pixel) sowie die Prinzipien der GPU-Architektur ergeben sich direkte Folgen für die Lastverteilung \[1\]:
 
-| Pipeline-Bereich | Ausführungseinheit | Abhängigkeit von der Bildschirmauflösung | 
-| ----- | ----- | ----- | 
-| **Vertex-Shader** | $1:1$ pro Vertex (mit Post-Transform-Cache) \[1\] | Unabhängig von der Pixelanzahl; skaliert mit der Geometrie-Komplexität \[1\]. | 
-| **Rasterisierung & Fragment-Shader** | Pro abgedecktem Pixel bzw. Sub-Pixel-Sample (multipliziert mit Overdraw) \[1\] | Skaliert direkt mit der Anzahl der abgedeckten Bildpunkte \[1\]. | 
-| **Raster-Operationen (ROPs) & Framebuffer** | Pro Fragment / Pixel in Farb- und Tiefenpuffern \[1\] | Skaliert direkt mit der Auflösung der Render-Targets \[1\]. | 
+| Pipeline-Bereich | Verarbeitungseinheit | Abhängigkeit von Geometrie und Auflösung |
+| :--- | :--- | :--- |
+| **Vertex-Operationen** | Parallel pro Vertex \[1\] | Hängt von der Anzahl der Vertices in der Szene ab; unabhängig von der Pixelanzahl \[1\]. |
+| **Rasterisierung & Fragment-Operationen** | Pro abgedeckter Pixelposition und Fragment (bei überlappenden Dreiecken mehrfach pro Pixel) \[1\] | Skaliert mit der Anzahl der abgedeckten Bildschirm-Pixel und der Komplexität der Fragment-Shader \[1\]. |
+| **Composition / Render-Backend** | Pro Fragment / Pixel in Farb- und Tiefenpuffern \[1\] | Skaliert mit der Auflösung des Zielpuffers und der Speicherbandbreite für Farb- und Tiefenzugriffe \[1\]. |
 
-* **Vervierfachung der Pixellast bei 4K:** Während die Anzahl der Vertices und Dreiecke einer Szene bei einem Wechsel von **1080p (**$1920 \times 1080 \approx 2{,}07\text{ Mio.}$ **Pixel)** auf **4K (**$3840 \times 2160 \approx 8{,}29\text{ Mio.}$ **Pixel)** unverändert bleibt, vervierfacht sich die Anzahl der abgedeckten Pixel in den hinteren Stufen \[1\].
+- **Lastverteilung (*Load Balancing*):** Wie in jeder Pipeline bestimmt die langsamste Stufe den Gesamtdurchsatz \[1\]. Auf modernen Unified-Shader-Architekturen teilen sich die programmierbaren Recheneinheiten die Arbeit zwischen Vertex-, Geometry- und Fragment-Shadern flexibel auf, doch bleibt die Fragment-Stufe bei hohen Pixelzahlen meist der dominante Verbraucher von Rechenleistung \[1\].
+- **Rechenleistung vs. Speicherbandbreite:** Auf GPUs sind arithmetische Operationen vergleichsweise günstig, während **Speicherbandbreite** eine kostbare Ressource darstellt \[1\]. Speicherintensive Zugriffe auf Texturen sowie Farb- und Tiefenpuffer belasten daher besonders die hinteren Stufen der Pipeline \[1\].
+- **Steigende Zielauflösungen als Treiber für Temporal Upsampling:** Wenn moderne Anwendungen auf hohe Zielauflösungen abzielen (z. B. der Sprung von $1920\times1080$ auf $3840\times2160$ Pixel), steigt die Arbeitslast in den Fragment- und Pixel-Stufen stark an \[2\]. Genau hier setzen Verfahren wie **Temporal Upsampling** an, indem sie die Rasterisierung und das Shading in einer geringeren internen Auflösung ausführen und die volle Zielauflösung erst zeitlich über mehrere Frames hinweg rekonstruieren \[2\].
 
-* **Rechen- und Bandbreitenengpass:** Mit dem vierfachen Pixelaufkommen (zusätzlich multipliziert durch Szenen-Overdraw) vervierfachen sich die Fragment-Shader-Aufrufe, Textur-Lookups sowie die Lese- und Schreibzugriffe der ROPs auf Farb- und Z-Buffer \[1\]. Da Fragment-Shading und Framebuffer-Zugriffe den größten Teil der GPU-Rechenzeit und Speicherbandbreite beanspruchen, bildet das Pixel-Back-End bei hohen Auflösungen den primären Flaschenhals \[1\].
+---
 
 ## Quellenverzeichnis
 
-* **\[1\]** J. D. Owens, M. Houston, D. Luebke, S. Green, J. E. Stone, und J. C. Phillips, „GPU Computing,“ *Proceedings of the IEEE*, Bd. 96, Nr. 5, S. 879–899, Mai 2008, doi: 10.1109/JPROC.2008.917757.
+- **[1]** J. D. Owens, M. Houston, D. Luebke, S. Green, J. E. Stone, und J. C. Phillips, „GPU Computing,“ *Proceedings of the IEEE*, Bd. 96, Nr. 5, S. 879–899, Mai 2008, doi: 10.1109/JPROC.2008.917757.
+- **[2]** L. Yang, S. Liu, und M. Salvi, „A Survey of Temporal Antialiasing Techniques,“ *Computer Graphics Forum*, Bd. 39, Nr. 2, S. 607–621, 2020, doi: 10.1111/cgf.14018.
