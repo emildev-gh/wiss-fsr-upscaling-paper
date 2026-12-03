@@ -165,7 +165,11 @@ Abbildung~\ref{fig:pipeline-basic} verarbeiten
 Als Eingaben übergibt die Engine einen Tiefenpuffer (\emph{Depth}), einen
 Bewegungsvektorpuffer (\emph{Motion Vectors}) und einen gejitterten
 HDR-Farbpuffer (\emph{Color}) in Renderauflösung; die Anzahl der Jitter-Phasen
-beträgt dabei $\lceil 8\times\text{Skalierungsfaktor}^2\rceil$. Optional kommt
+beträgt dabei $\lceil 8\times\text{Skalierungsfaktor}^2\rceil$. Durch den
+Jitter treffen die Samples des gröberen Render-Rasters über aufeinanderfolgende
+Frames unterschiedliche Positionen innerhalb der Zielpixel; je stärker die
+Skalierung, desto mehr Phasen sind nötig, um diese gleichmäßig abzudecken.
+Optional kommt
 eine \emph{Reactive Mask} hinzu. Sie kennzeichnet Bereiche wie Partikel und
 Transparenzen ohne gültige Bewegungsvektoren, in denen das aktuelle Signal
 stärker berücksichtigt werden soll. Den Historienpuffer verwaltet FSR 2.0
@@ -194,16 +198,21 @@ der Jitter-Sequenz und wird bei Disocclusions oder Schattierungsänderungen
 vorzeitig aufgehoben \cite{riley2022fidelityfx}.
 
 \emph{Reproject \& Accumulate} führt beide Zweige mit Reactive Mask und
-Historienpuffer zusammen. Der Pass tastet die neuen Samples Lanczos-gefiltert
-auf die Zielauflösung ab und reprojiziert die Historie anhand der dilatierten
-Bewegungsvektoren ebenfalls per Lanczos, was die Unschärfe wiederholter
-bilinearer Filterung vermeidet. In neu aufgedeckten Bereichen verwirft er den
+Historienpuffer zusammen. Für jedes Zielpixel gewichtet der Pass die
+umliegenden gejitterten Samples mit einem Lanczos-Kernel, sodass Samples nahe
+dem Pixelzentrum stärker beitragen. Die Historie reprojiziert er anhand der
+dilatierten Bewegungsvektoren ebenfalls per Lanczos, was die Unschärfe
+wiederholter bilinearer Filterung vermeidet. In neu aufgedeckten Bereichen verwirft er den
 Großteil der Historie. Ansonsten begrenzt er die Historienfarbe auf eine
 achsenparallele Box aus der $3\times3$-Nachbarschaft des aktuellen Bildes im
 Luminanz-Chrominanz-Raum; gesperrte Pixel werden dabei stärker gewichtet und
-nicht abgeschnitten. Der Beitrag eines neuen Samples hängt davon ab, wie nahe
-es am Zentrum des Zielpixels liegt und wie viele Samples dort bereits
-akkumuliert wurden. Abschließend führt inverses Tone-Mapping die Farbe in den
+nicht abgeschnitten. Anders als bei TAA ist $\alpha$ dabei nicht fest, sondern
+ergibt sich aus dem Lanczos-Gewicht des neuen Samples im Verhältnis zum
+bereits im Zielpixel akkumulierten, nach oben begrenzten Gesamtgewicht: Liegt
+ein Sample nahe am Pixelzentrum, aktualisiert es das Zielpixel stark,
+andernfalls bleibt die Historie weitgehend erhalten. Über eine Jitter-Sequenz
+füllt sich so jedes Zielpixel schrittweise mit Subpixel-Informationen.
+Abschließend führt inverses Tone-Mapping die Farbe in den
 linearen HDR-Raum zurück. Das Ergebnis wird als neue Historie gespeichert und
 durchläuft optional ein Nachschärfen mit \emph{Robust Contrast-Adaptive
 Sharpening} (RCAS), bevor es in den Ausgabepuffer gelangt
