@@ -2,15 +2,29 @@
 
 \usepackage{cite}
 \usepackage{url}
+\usepackage{graphicx}
+\usepackage{amsmath}
+
+\renewcommand{\IEEEkeywordsname}{Schlüsselwörter}
+\renewcommand{\figurename}{Abb.}
+\renewcommand{\refname}{Quellenverzeichnis}
 
 \title{Echtzeit-Upscaling in der Computergrafik: Die Funktionsweise von AMD FidelityFX Super Resolution 2.0}
 
-\author{
-\IEEEauthorblockN{Emil Rädsch}
+\author{\IEEEauthorblockN{Emil Rädsch}
+\IEEEauthorblockA{\textit{Hochschule Kaiserslautern}\\
+Zweibrücken, Deutschland\\
+emra1002@stud.hs-kl.de}
 \and
-\IEEEauthorblockN{Marc Schmitt}
+\IEEEauthorblockN{Marc Schmidt}
+\IEEEauthorblockA{\textit{Hochschule Kaiserslautern}\\
+Zweibrücken, Deutschland\\
+masc1046@stud.hs-kl.de}
 \and
 \IEEEauthorblockN{Nico Klein}
+\IEEEauthorblockA{\textit{Hochschule Kaiserslautern}\\
+Zweibrücken, Deutschland\\
+nikl1003@stud.hs-kl.de}
 }
 
 \begin{document}
@@ -18,31 +32,221 @@
 \maketitle
 
 \begin{abstract}
-This paper presents a placeholder abstract describing the research problem,
-approach, and principal findings.
+Steigende Zielauflösungen erhöhen den Aufwand der Fragmentverarbeitung und den
+Speicherbedarf der Echtzeit-Rendering-Pipeline. Temporal Upsampling reduziert
+diese Last, indem es eine Szene intern mit geringerer Auflösung rendert und
+zeitlich verteilte Bildinformationen zur Rekonstruktion nutzt. Dieser Artikel
+ordnet zunächst die auflösungsabhängigen Engpässe der GPU-Pipeline ein und
+erläutert anschließend die Prinzipien des Temporal Anti-Aliasing (TAA), auf
+denen modernes Upsampling aufbaut. Im Mittelpunkt steht AMD FidelityFX Super
+Resolution 2.0 (FSR 2.0), das TAA durch eine Folge von Shader-Passes
+ersetzt. Aus Farb- und Tiefenpuffer, Bewegungsvektoren und der Historie
+vorheriger Frames rekonstruiert es ein Bild in Zielauflösung. Damit kann FSR 2.0 die teure Fragmentverarbeitung
+verringern, erfordert aber eine sorgfältige Integration.
 \end{abstract}
 
 \begin{IEEEkeywords}
-placeholder, research, conference paper
+Echtzeit-Rendering, Temporal Anti-Aliasing, Temporal Upsampling, FSR 2.0,
+Computergrafik
 \end{IEEEkeywords}
 
-\section{Introduction}
-Introduce the research problem, its motivation, and the contributions of this
-paper. Background information can be supported by sources such as
+\section{Einleitung}
+Höhere Zielauflösungen steigern die Last der Echtzeit-Computergrafik deutlich:
+Der Wechsel von $1920\times1080$ zu $3840\times2160$ vervierfacht die Zahl der
+Bildpunkte, die pro Frame verarbeitet werden müssen. Vor allem die
+Fragment-Operationen werden dadurch zum Engpass
+\cite{owens2008gpu,yang2020taa}. Temporal Upsampling begegnet diesem Problem,
+indem es die Szene intern mit geringerer Auflösung rendert und das Zielbild
+über aufeinanderfolgende Frames rekonstruiert
+\cite{yang2020taa,riley2022fidelityfx}.
 
-\section{Fundamentals}
-Describe the concepts and methods needed to understand the work. Relevant
-background may be cited here
+Dieser Beitrag analysiert die architektonischen und algorithmischen Prinzipien
+des modernen Echtzeit-Temporal-Upscalings am Beispiel von AMD FidelityFX Super
+Resolution 2.0 (FSR 2.0): von den Grenzen der Rendering-Pipeline über Temporal
+Anti-Aliasing (TAA) bis zur mehrstufigen Rekonstruktion. Dazu erläutert
+Abschnitt II die Pipeline und das Aliasing-Problem. Abschnitt III beschreibt
+TAA und führt darauf aufbauend Temporal Upsampling ein. Abschnitt IV stellt
+die Architektur von FSR 2.0 vor, und Abschnitt V fasst Nutzen und Grenzen
+zusammen.
 
-\section{Architecture}
-Present the proposed architecture and explain its main components. Compare
-with related work where appropriate \cite{khronos2026renderingpipeline}
-\cite{riley2022fidelityfx} \cite{yang2020taa}
+\section{Grundlagen der 3D-Rendering-Pipeline und Aliasing}
+Eine GPU verarbeitet Geometrie in einer vorwärtsgerichteten Pipeline zu einem
+Rasterbild, deren Stufen Abbildung~\ref{fig:pipeline-basic} zeigt. Zunächst transformieren Vertex-Operationen die Eckpunkte, die die
+Primitiven-Assemblierung anschließend zu Punkten, Linien und Dreiecken
+zusammenfasst. Danach bestimmt die Rasterisierung, welche Pixel diese
+Primitiven bedecken, und erzeugt dort Fragmente. In den Fragment-Operationen
+berechnen Shader unter anderem Farbe und Beleuchtung. Abschließend führt die
+Composition die Ergebnisse mit vorhandenen Farb- und Tiefenwerten zusammen und
+schreibt sie in Puffer, die nachfolgende Rendering-Passes erneut verwenden
+können. Programmierbar sind dabei die Vertex- und Fragmentberechnungen;
+Rasterisierung sowie bestimmte Tiefen- und Zusammenführungsoperationen
+übernimmt spezialisierte, fest verdrahtete Hardware \cite{owens2008gpu}.
 
-\section{Conclusion}
-Summarize the work and its contributions, and outline possible future work.
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{diagams/pipeline_basic.pdf}
+\caption{Grundlegende Rendering-Pipeline}
+\label{fig:pipeline-basic}
+\end{figure}
+
+Die Auflösung wirkt sich vor allem auf die Stufen ab der Rasterisierung aus:
+Verdoppeln sich Bildbreite und -höhe, vervierfacht sich die Zahl der Pixel.
+Für jedes abgedeckte Pixel entsteht ein Fragment, und bei überlappenden
+Primitiven können mehrere Fragmente auf dieselbe Bildschirmposition entfallen.
+Da Textur-Lookups und Beleuchtung für jedes Fragment berechnet werden, steigt
+mit der Fragmentzahl auch der Rechenaufwand. Hinzu kommt, dass größere Farb-
+und Tiefenpuffer den Speicherbedarf und den Datenverkehr erhöhen, insbesondere
+wenn mehrere Rendering-Passes diese Puffer wiederholt lesen und schreiben
+\cite{owens2008gpu,yang2020taa}. Eine geringere interne Auflösung reduziert
+somit vor allem pixelabhängige Fragmentberechnungen und Speicherzugriffe, nicht
+aber unmittelbar die Zahl der Vertices. Die Ausgabe muss dennoch in voller Zielauflösung vorliegen, weshalb Temporal Upsampling das Bild aus den niedriger aufgelösten Frames rekonstruiert
+\cite{owens2008gpu,yang2020taa}.
+
+Neben dem Rechenaufwand bringt die Rasterisierung ein Abtastproblem mit sich.
+Sie bildet eine kontinuierliche Szene auf ein diskretes Pixelraster ab, sodass
+dünne Strukturen und Dreieckskanten zwischen den Abtastpunkten liegen und
+unzureichend erfasst werden können. Dieses Aliasing zeigt sich räumlich in
+gezackten Kanten und zeitlich als Flimmern feiner Details bei Bewegung
+(\emph{Shimmering}). Anti-Aliasing-Verfahren sollen solche räumlichen und
+zeitlichen Abtastfehler mindern \cite{owens2008gpu,yang2020taa}.
+
+\section{Von Temporal Anti-Aliasing zu Temporal Upsampling}
+Klassische Anti-Aliasing-Verfahren stoßen dabei an Grenzen: Supersampling, also
+mehrfaches Abtasten pro Pixel innerhalb eines Frames, vervielfacht die teure
+Fragment-Shader-Last, während Filter auf dem Einzelbild verpasste
+Subpixel-Details nicht rekonstruieren und zeitlich instabil bleiben können.
+TAA verteilt das Supersampling dagegen über mehrere Frames mit $1\text{ spp}$
+(Sample pro Pixel und Frame) und bildet damit die Grundlage für Temporal
+Upsampling mit $<1\text{ spp}$ (bezogen auf die Zielauflösung) \cite{yang2020taa}.
+
+TAA greift an zwei Stellen in die Pipeline aus Abbildung~\ref{fig:pipeline-basic} ein. Vor den Vertex-Operationen wird die Projektionsmatrix pro Frame um einen Subpixel-Jitter, dessen
+Versätze etwa aus einer Halton-Sequenz stammen, verschoben. Dadurch tastet die
+Rasterisierung in jedem Frame leicht versetzte Positionen ab. Die Composition
+legt anschließend das ungeglättete Farbbild $s_n$ im Farbpuffer ab, dazu den
+Tiefenpuffer und den Bewegungsvektorpuffer. Diese liest der eigentliche
+TAA-Pass, ein nachgeschalteter Full-Screen-Shader, in drei Schritten ein.
+Zuerst reprojiziert er die im Historienpuffer gespeicherte Historie $f_{n-1}$:
+Bewegungsvektoren und Tiefenwerte bestimmen für jedes Pixel $p$ die Position
+$\pi(p)$ desselben Oberflächenpunkts im vorherigen Frame, an der die Historie
+gefiltert ausgelesen wird. Danach prüft die \emph{History Validation} deren
+Gültigkeit. Dieser Schritt ist entscheidend, denn in neu aufgedeckten Bereichen
+(\emph{Disocclusions}) enthält die Historie noch den alten Vordergrund; solche
+Werte müssen verworfen oder geringer gewichtet werden, da andernfalls Ghosting
+entsteht. Zusätzlich begrenzt oder beschneidet die Validierung Historienfarben
+auf den Wertebereich einer lokalen Nachbarschaft in $s_n$. Zuletzt mischt die Akkumulation das aktuelle Sample mit der
+validierten Historie zu einem exponentiell gleitenden Mittelwert
+$f_n(p)=\alpha s_n(p)+(1-\alpha)f_{n-1}(\pi(p))$. Ein größeres $\alpha$ lässt
+die Akkumulation schneller auf Änderungen reagieren, verringert aber zugleich
+den Beitrag zuvor gesammelter Samples. Damit extrem helle Ausreißer
+(\emph{Fireflies}) den Mittelwert nicht verzerren, können die Samples dabei
+zusätzlich umgekehrt zu ihrer Helligkeit gewichtet werden. Das Ergebnis $f_n$ dient zugleich als Ausgabe und als
+Historie des nächsten Frames. Akkumuliert der Pass die Samples einer
+reduzierten Renderauflösung in eine Historie in Zielauflösung, wird TAA
+schließlich zum Temporal Upsampling erweitert
+\cite{owens2008gpu,yang2020taa}.
+
+\section{Architektur von AMD FSR 2.0}
+FSR 2.0 ersetzt den regulären TAA-Pass und nutzt dieselben zeitlichen
+Bildinformationen. Es arbeitet auf dem linearen HDR-Bild und liegt damit vor
+den nachgelagerten Post-Processing-Schritten und der 2D-Oberfläche. Die
+Rekonstruktion besteht aus analytischen Compute-Shader-Passes und benötigt
+keine Machine-Learning-Hardware. Abbildung~\ref{fig:fsr-pipeline} zeigt, wie
+diese Passes die Puffer der klassischen Pipeline aus
+Abbildung~\ref{fig:pipeline-basic} verarbeiten
+\cite{yang2020taa,riley2022fidelityfx}.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{diagams/pipeline_fsr.pdf}
+\caption{Datenfluss von FSR 2.0}
+\label{fig:fsr-pipeline}
+\end{figure}
+
+Als Eingaben übergibt die Engine einen Tiefenpuffer (\emph{Depth}), einen
+Bewegungsvektorpuffer (\emph{Motion Vectors}) und einen gejitterten
+HDR-Farbpuffer (\emph{Color}) in Renderauflösung; die Anzahl der Jitter-Phasen
+beträgt dabei $\lceil 8\times\text{Skalierungsfaktor}^2\rceil$. Optional kommt
+eine \emph{Reactive Mask} hinzu. Sie kennzeichnet Bereiche wie Partikel und
+Transparenzen ohne gültige Bewegungsvektoren, in denen das aktuelle Signal
+stärker berücksichtigt werden soll. Den Historienpuffer verwaltet FSR 2.0
+dagegen selbst in Zielauflösung; bei einem Szenenschnitt muss die Engine ihn
+zurücksetzen, damit keine Farben aus der alten Ansicht übernommen werden. Die
+Eingaben durchlaufen zwei Zweige, die \emph{Reproject \& Accumulate}
+anschließend zusammenführt \cite{riley2022fidelityfx}.
+
+Der Geometriezweig wertet Tiefe und Bewegung aus. \emph{Reconstruct \& Dilate}
+übernimmt an Kanten den Bewegungsvektor des nächstgelegenen Vordergrunds aus
+einer $3\times3$-Nachbarschaft, damit keine Hintergrundbewegung in die
+Objektkante eingemischt wird. Zudem projiziert der Pass jeden Tiefenwert
+anhand seines Bewegungsvektors in den vorherigen Frame und rekonstruiert so
+dessen Tiefe. \emph{Depth Clip} vergleicht diese rekonstruierte mit der
+aktuellen Tiefe: Übersteigt die Differenz einen Mindestabstand, gilt das Pixel
+als neu aufgedeckt. So entsteht eine Disocclusion-Maske, mit der sich Ghosting
+durch veraltete Historie vermeiden lässt \cite{riley2022fidelityfx}.
+
+Der Farbzweig bereitet das Eingangssignal vor. \emph{Auto-Exposure \& Adjust
+Input Color} verrechnet den Farbpuffer mit dem Belichtungswert der Engine. Ein lokales, invertierbares Tone-Mapping komprimiert zudem extrem
+helle Werte, um Fireflies zu vermeiden. Im angepassten Farbpuffer erkennt
+\emph{Update Locks} anschließend pixelbreite Strukturen und sperrt sie
+(\emph{Locking}), damit die spätere Farbbegrenzung diese nur in einzelnen
+Jitter-Phasen sichtbaren Details nicht entfernt. Ein Lock hält für die Länge
+der Jitter-Sequenz und wird bei Disocclusions oder Schattierungsänderungen
+vorzeitig aufgehoben \cite{riley2022fidelityfx}.
+
+\emph{Reproject \& Accumulate} führt beide Zweige mit Reactive Mask und
+Historienpuffer zusammen. Der Pass tastet die neuen Samples Lanczos-gefiltert
+auf die Zielauflösung ab und reprojiziert die Historie anhand der dilatierten
+Bewegungsvektoren ebenfalls per Lanczos, was die Unschärfe wiederholter
+bilinearer Filterung vermeidet. In neu aufgedeckten Bereichen verwirft er den
+Großteil der Historie. Ansonsten begrenzt er die Historienfarbe auf eine
+achsenparallele Box aus der $3\times3$-Nachbarschaft des aktuellen Bildes im
+Luminanz-Chrominanz-Raum; gesperrte Pixel werden dabei stärker gewichtet und
+nicht abgeschnitten. Der Beitrag eines neuen Samples hängt davon ab, wie nahe
+es am Zentrum des Zielpixels liegt und wie viele Samples dort bereits
+akkumuliert wurden. Abschließend führt inverses Tone-Mapping die Farbe in den
+linearen HDR-Raum zurück. Das Ergebnis wird als neue Historie gespeichert und
+durchläuft optional ein Nachschärfen mit \emph{Robust Contrast-Adaptive
+Sharpening} (RCAS), bevor es in den Ausgabepuffer gelangt
+\cite{riley2022fidelityfx,yang2020taa}.
+
+FSR 2.0 bietet vier Qualitätsmodi mit festen Skalierungsfaktoren pro
+Bildachse: Quality ($1{,}5\times$), Balanced ($1{,}7\times$), Performance
+($2{,}0\times$) und Ultra Performance ($3{,}0\times$). Eine Verdopplung des
+Faktors halbiert Breite und Höhe der internen Auflösung und reduziert damit die
+Zahl der gerenderten Pixel auf ein Viertel. Höhere Faktoren entlasten die
+pixelabhängigen Stufen stärker, lassen pro Frame aber weniger Samples für die
+Rekonstruktion \cite{riley2022fidelityfx}.
+
+\section{Fazit}
+Durch die zeitlich amortisierte Rekonstruktion senkt FSR 2.0 die Auflösung, in
+der die rechenintensiven Fragment-Operationen ausgeführt werden. Da es auf
+analytischen Shader-Passes beruht, lässt es sich ohne spezialisierte
+KI-Hardware einsetzen. Dem stehen drei Einschränkungen gegenüber: vorübergehende
+Unschärfe bei schnellen Disocclusions, Ghosting bei fehlenden
+Bewegungsvektoren ohne Reactive Mask und Shimmering bei aggressiver
+Skalierung. Bei einer Disocclusion fehlen zunächst Samples für die neu
+sichtbare Fläche, sodass die Rekonstruktion dort weicher wirken kann, bis
+weitere Frames Informationen liefern. Schnelle Verdeckungsänderungen verkürzen
+die Zeit, in der diese Information nachgeliefert werden kann, und machen die
+temporäre Unschärfe daher sichtbar. Fehlende oder ungeeignete
+Bewegungsvektoren erschweren wiederum die Zuordnung zwischen den Bildern,
+besonders bei Partikeln und Transparenzen. Eine Reactive Mask kann diese
+Unsicherheit für betroffene Pixel kenntlich machen, ersetzt aber nicht die
+korrekte Bereitstellung der Bewegungsdaten. Bei hohen Skalierungsfaktoren
+sinkt schließlich die räumliche Abtastung pro Frame, sodass dünne Strukturen
+trotz Locking flimmern können. Die Modi erlauben somit eine Wahl zwischen
+internem Rechenaufwand und Rekonstruktionsqualität, garantieren aber keine
+artefaktfreie Rekonstruktion für alle Bildinhalte.
+
+Die Qualität hängt daher von brauchbaren Bewegungs- und Tiefendaten sowie
+einer passenden Markierung dynamischer Effekte ab. Entwickler müssen diese
+Eingaben bereitstellen, die Jitter-Offsets auf die Projektionsmatrix anwenden
+und die Historie bei Szenenschnitten zurücksetzen. Das ist aufwendiger als bei einem
+rein räumlichen Upscaler, schafft aber die Grundlage, Detailinformationen über
+Frames hinweg in der Zielauflösung zusammenzuführen
+\cite{owens2008gpu,yang2020taa,riley2022fidelityfx}.
 
 \bibliographystyle{IEEEtran}
-\bibliography{IEEEabrv, references}
+\bibliography{references}
 
 \end{document}
